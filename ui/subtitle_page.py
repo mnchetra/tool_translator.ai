@@ -60,6 +60,7 @@ class SubtitlePage(QWidget):
         self.subtitle_lines: list[SubtitleLine] = []
         self.detected_language: str | None = None
         self._worker = None
+        self._cancelled_workers = set()
         self._task_progress_percent = 0
         self._task_duration_hint = 0.0
         self._preview_video_path = None
@@ -149,6 +150,8 @@ class SubtitlePage(QWidget):
         self.chk_product_promo.toggled.connect(self._on_promo_changed)
         self.promo_position_combo.currentIndexChanged.connect(self._on_promo_changed)
         self.promo_size_slider.valueChanged.connect(self._on_promo_slider_changed)
+        self.promo_height_slider.valueChanged.connect(self._on_promo_slider_changed)
+        self.promo_fit_combo.currentIndexChanged.connect(self._on_promo_changed)
         self.promo_opacity_slider.valueChanged.connect(self._on_promo_slider_changed)
         self.promo_start_edit.editingFinished.connect(self._on_promo_changed)
         self.promo_end_edit.editingFinished.connect(self._on_promo_changed)
@@ -1227,6 +1230,8 @@ class SubtitlePage(QWidget):
             title="",
             position=self.promo_position_combo.currentText(),
             width_pct=self.promo_size_slider.value(),
+            height_pct=self.promo_height_slider.value(),
+            fit_mode=self.promo_fit_combo.currentText(),
             opacity_pct=self.promo_opacity_slider.value(),
             start=start,
             end=end,
@@ -1413,8 +1418,30 @@ class SubtitlePage(QWidget):
 
     def _on_promo_slider_changed(self, *_):
         self.promo_size_badge.setText(f"{self.promo_size_slider.value()}% width")
+        height_pct = self.promo_height_slider.value()
+        self.promo_height_badge.setText("Auto" if height_pct <= 0 else f"{height_pct}% height")
         self.promo_opacity_badge.setText(f"{self.promo_opacity_slider.value()}%")
         self._on_promo_changed()
+
+    def on_promo_fill_bar(self, edge: str):
+        target_pos = "Top bar (full width)" if edge == "top" else "Bottom bar (full width)"
+        for widget in (self.chk_product_promo, self.promo_position_combo, self.promo_size_slider,
+                       self.promo_height_slider, self.promo_fit_combo):
+            widget.blockSignals(True)
+        self.chk_product_promo.setChecked(True)
+        idx = self.promo_position_combo.findText(target_pos)
+        if idx >= 0:
+            self.promo_position_combo.setCurrentIndex(idx)
+        self.promo_size_slider.setValue(100)
+        if self.promo_height_slider.value() <= 0:
+            self.promo_height_slider.setValue(12)
+        fit_idx = self.promo_fit_combo.findText("Stretch to fill")
+        if fit_idx >= 0:
+            self.promo_fit_combo.setCurrentIndex(fit_idx)
+        for widget in (self.chk_product_promo, self.promo_position_combo, self.promo_size_slider,
+                       self.promo_height_slider, self.promo_fit_combo):
+            widget.blockSignals(False)
+        self._on_promo_slider_changed()
 
     def _on_promo_changed(self, *_):
         self._promo_dirty = True
@@ -2033,8 +2060,11 @@ class SubtitlePage(QWidget):
             self.subtitle_table.setItem(row, 8, status_item)
             selection_item = QTableWidgetItem()
             selection_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
-            selection_item.setCheckState(Qt.CheckState.Unchecked)
-            selection_item.setToolTip("Select subtitle")
+            selection_item.setCheckState(Qt.CheckState.Checked if line.keep_original_audio else Qt.CheckState.Unchecked)
+            selection_item.setToolTip(
+                "ធីកដើម្បីរក្សាសំឡេងដើម មិនបកប្រែ និងមិនបង្កើតសំឡេង AI។\n"
+                "Checked: keep original audio (skip translation & AI voice-over)."
+            )
             self.subtitle_table.setItem(row, 9, selection_item)
 
         self.subtitle_table.blockSignals(False)
@@ -2054,10 +2084,16 @@ class SubtitlePage(QWidget):
     def _on_cell_edited(self, row, col):
         if row >= len(self.subtitle_lines):
             return
-        if col == 9:
-            return
         self._subtitle_row_resize_timer.start()
         item = self.subtitle_table.item(row, col)
+        if col == 9:
+            keep_original = bool(item and item.checkState() == Qt.CheckState.Checked)
+            if self.subtitle_lines[row].keep_original_audio != keep_original:
+                self.subtitle_lines[row].keep_original_audio = keep_original
+                self._cancel_gemini_handoff()
+                self._invalidate_line_audio(row)
+                self._refresh_subtitle_table()
+            return
         text = item.text() if item else ""
         if col == 3:
             self.subtitle_lines[row].khmer_text = text
@@ -2364,6 +2400,8 @@ class SubtitlePage(QWidget):
         return None
 
     def _on_worker_progress(self, message: str):
+        if self._worker is None:
+            return
         self.log(message)
         parsed = self._parse_progress_percent(message)
         next_pct = max(self._task_progress_percent, parsed) if parsed is not None else self._task_progress_percent
@@ -2377,6 +2415,10 @@ class SubtitlePage(QWidget):
         self._set_toolbar_enabled(False)
         self._task_duration_hint = self._estimate_media_duration()
         self._set_task_progress(5, busy_text, state="active")
+        if hasattr(self, "btn_stop_task"):
+            self.btn_stop_task.setEnabled(True)
+            self.btn_stop_task.setText("Stop")
+            self.btn_stop_task.show()
         self.log(busy_text)
         if extra_kwargs:
             import functools
@@ -2387,27 +2429,65 @@ class SubtitlePage(QWidget):
         worker.progress.connect(self._on_worker_progress)
         worker.finished_ok.connect(lambda result: outcome.update(result=result))
         worker.failed.connect(lambda error: outcome.update(error=error))
+        worker.cancelled.connect(lambda: outcome.update(cancelled=True))
         # Start the next pipeline stage only after this QThread has stopped.
         # Replacing its last reference from finished_ok can destroy a running
         # QThread when Generate -> Merge -> Preview completes quickly.
         worker.finished.connect(lambda: self._worker_completed(worker, outcome, on_done))
         worker.start()
 
+    def on_stop_task(self):
+        self._cancel_gemini_handoff()
+        worker = self._worker
+        if worker is None:
+            if hasattr(self, "btn_stop_task"):
+                self.btn_stop_task.hide()
+            return
+        self._worker = None
+        self._cancelled_workers.add(worker)
+        worker.cancel()
+        if self._pending_preview_path:
+            try:
+                os.remove(self._pending_preview_path)
+            except OSError:
+                pass
+            self._preview_files.discard(self._pending_preview_path)
+            self._burned_caption_paths.discard(os.path.abspath(self._pending_preview_path))
+            self._pending_preview_path = None
+        if hasattr(self, "btn_stop_task"):
+            self.btn_stop_task.hide()
+        self._set_toolbar_enabled(True)
+        self._set_task_progress(self._task_progress_percent, "Stopped", state="idle")
+        self.log("Task stopped by user.")
+
     def _worker_completed(self, worker, outcome, on_done):
+        if worker in self._cancelled_workers:
+            self._cancelled_workers.discard(worker)
+            worker.deleteLater()
+            return
         if self._worker is worker:
             self._worker = None
         worker.deleteLater()
-        if "error" in outcome:
+        if outcome.get("cancelled"):
+            if hasattr(self, "btn_stop_task"):
+                self.btn_stop_task.hide()
+            self._set_toolbar_enabled(True)
+            self._set_task_progress(self._task_progress_percent, "Stopped", state="idle")
+        elif "error" in outcome:
             self._task_failed(outcome["error"])
         else:
             self._task_finished(on_done, outcome["result"])
 
     def _task_finished(self, on_done, result):
+        if hasattr(self, "btn_stop_task"):
+            self.btn_stop_task.hide()
         self._set_toolbar_enabled(True)
         self._set_task_progress(100, "Completed", state="done")
         on_done(result)
 
     def _task_failed(self, error_msg):
+        if hasattr(self, "btn_stop_task"):
+            self.btn_stop_task.hide()
         self._set_toolbar_enabled(True)
         self._set_task_progress(self._task_progress_percent, "Failed", state="error")
         issues = getattr(self.video_proc, "last_sync_issues", {})

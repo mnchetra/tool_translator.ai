@@ -26,16 +26,29 @@ def error_summary(message):
     return "The operation failed. Open Show Details for more information."
 
 
+class TaskCancelledError(Exception):
+    """Raised inside progress callbacks when the user cancels a worker."""
+
+
 class Worker(QThread):
     progress    = pyqtSignal(str)
     finished_ok = pyqtSignal(object)
     failed      = pyqtSignal(str)
+    cancelled   = pyqtSignal()
 
     def __init__(self, fn, *args, **kwargs):
         super().__init__()
         self.fn     = fn
         self.args   = args
         self.kwargs = kwargs
+
+    def cancel(self):
+        self.requestInterruption()
+
+    def _emit_progress(self, message):
+        if self.isInterruptionRequested():
+            raise TaskCancelledError()
+        self.progress.emit(message)
 
     # ------------------------------------------------------------------ #
     @staticmethod
@@ -70,10 +83,19 @@ class Worker(QThread):
             # Only auto-inject progress_cb when the function actually accepts
             # it AND the caller hasn't already provided one.
             if "progress_cb" not in kwargs and self._accepts_progress_cb(self.fn):
-                kwargs["progress_cb"] = self.progress.emit
+                kwargs["progress_cb"] = self._emit_progress
 
             result = self.fn(*self.args, **kwargs)
+            if self.isInterruptionRequested():
+                self.cancelled.emit()
+                return
             self.finished_ok.emit(result)
 
+        except TaskCancelledError:
+            self.cancelled.emit()
+
         except Exception:
-            self.failed.emit(traceback.format_exc())
+            if self.isInterruptionRequested():
+                self.cancelled.emit()
+            else:
+                self.failed.emit(traceback.format_exc())

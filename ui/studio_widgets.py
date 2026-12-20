@@ -221,9 +221,17 @@ class ProductPromoOverlay(QWidget):
             self.hide()
             return
         fw, fh = max(1, round(frame.width())), max(1, round(frame.height()))
-        key = (self._config.image_path, self._config.width_pct, self._config.opacity_pct, fw)
+        key = (
+            self._config.image_path,
+            self._config.width_pct,
+            self._config.height_pct,
+            self._config.fit_mode,
+            self._config.opacity_pct,
+            fw,
+            fh,
+        )
         if key != self._cache_key:
-            self._image = render_product_promo_image(self._config, fw)
+            self._image = render_product_promo_image(self._config, fw, fh)
             self._cache_key = key
         if self._image.isNull():
             self.hide()

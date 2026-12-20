@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLab
                             QLineEdit, QComboBox, QSlider, QCheckBox, QButtonGroup, QDoubleSpinBox, QWidget)
 from modules.motion_banner import (MotionBannerConfig, TEMPLATES, ANIMATIONS, POSITIONS, PALETTES,
                                    render_banner_frame, banner_geometry, draw_product)
-from modules.overlay_effects import parse_timecode_seconds, format_timecode_hms
+from modules.overlay_effects import FIT_MODES, parse_timecode_seconds, format_timecode_hms
 from ui.studio_timeline import timeline_icon
 
 
@@ -126,7 +126,17 @@ class BannerStudioPanel(QFrame):
         self.position = QComboBox(); self.position.addItems(POSITIONS); row("Position", self.position)
         self.size = QSlider(Qt.Orientation.Horizontal); self.size.setRange(25, 100); self.size.setValue(85); self.size.setAccessibleName("Banner width percentage")
         self.size_badge = QLabel("85%"); self.size_badge.setObjectName("bannerValue"); self.size_badge.setFixedWidth(48); self.size_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        size = QWidget(); size_l = QHBoxLayout(size); size_l.setContentsMargins(0, 0, 0, 0); size_l.addWidget(self.size, 1); size_l.addWidget(self.size_badge); row("Size", size)
+        size = QWidget(); size_l = QHBoxLayout(size); size_l.setContentsMargins(0, 0, 0, 0); size_l.addWidget(self.size, 1); size_l.addWidget(self.size_badge); row("Width", size)
+        self.height_slider = QSlider(Qt.Orientation.Horizontal); self.height_slider.setRange(0, 60); self.height_slider.setValue(0); self.height_slider.setAccessibleName("Banner height percentage")
+        self.height_slider.setToolTip("0 = Auto (keep aspect ratio). Set 1-60% to stretch/fit/fill a specific bar height.")
+        self.height_badge = QLabel("Auto"); self.height_badge.setObjectName("bannerValue"); self.height_badge.setFixedWidth(48); self.height_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        height_w = QWidget(); height_l = QHBoxLayout(height_w); height_l.setContentsMargins(0, 0, 0, 0); height_l.addWidget(self.height_slider, 1); height_l.addWidget(self.height_badge); row("Height", height_w)
+        self.fit_mode = QComboBox(); self.fit_mode.addItems(list(FIT_MODES)); self.fit_mode.setToolTip("How uploaded banner artwork fills the Width × Height box."); row("Fit", self.fit_mode)
+        bar_row = QHBoxLayout(); bar_row.setSpacing(6)
+        self.fill_top_button = QPushButton("Fill Top Bar"); self.fill_top_button.setFixedHeight(26); self.fill_top_button.clicked.connect(lambda: self.fill_bar("Top center"))
+        self.fill_bottom_button = QPushButton("Fill Bottom Bar"); self.fill_bottom_button.setFixedHeight(26); self.fill_bottom_button.clicked.connect(lambda: self.fill_bar("Bottom center"))
+        bar_row.addWidget(self.fill_top_button, 1); bar_row.addWidget(self.fill_bottom_button, 1)
+        layout.addLayout(bar_row)
         times = QHBoxLayout(); times.setSpacing(6)
         self.start = QLineEdit("00:00:00"); self.start.setAccessibleName("Motion banner start time")
         self.end = QLineEdit("00:00:20"); self.end.setAccessibleName("Motion banner end time")
@@ -149,9 +159,9 @@ class BannerStudioPanel(QFrame):
             field.textChanged.connect(self.changed)
         for field in (self.start, self.end):
             field.editingFinished.connect(self.changed)
-        for combo in (self.animation, self.position):
+        for combo in (self.animation, self.position, self.fit_mode):
             combo.currentIndexChanged.connect(self.changed)
-        for slider in (self.speed, self.size):
+        for slider in (self.speed, self.size, self.height_slider):
             slider.valueChanged.connect(self.changed)
         self.repeat.valueChanged.connect(self.changed)
         self.enabled.toggled.connect(self.changed); self.avoid.toggled.connect(self.changed)
@@ -161,10 +171,25 @@ class BannerStudioPanel(QFrame):
             image_paths=self.image_paths, title=self.title.text(), phone=self.phone.text(), page=self.social.text(),
             benefits=self.benefits.text(), logo_path=self.logo_path, animation=self.animation.currentText(),
             speed=self.speed.value() / 100, position=self.position.currentText(), width_pct=self.size.value(),
+            height_pct=self.height_slider.value(), fit_mode=self.fit_mode.currentText(),
             start=parse_timecode_seconds(self.start.text()), end=parse_timecode_seconds(self.end.text(), 20),
             repeat_seconds=self.repeat.value() * 60, avoid_subtitles=self.avoid.isChecked(),
             x_ratio=self.custom_position[0], y_ratio=self.custom_position[1], canvas_ratio=self.custom_position[2],
             banner_image_path=self.banner_image_path).validated()
+
+    def fill_bar(self, position):
+        for w in (self.enabled, self.position, self.size, self.height_slider, self.fit_mode):
+            w.blockSignals(True)
+        self.enabled.setChecked(True)
+        self.custom_position = (None, None, 0.)
+        self.position.setCurrentText(position)
+        self.size.setValue(100)
+        if self.height_slider.value() <= 0:
+            self.height_slider.setValue(12)
+        self.fit_mode.setCurrentText("Stretch to fill")
+        for w in (self.enabled, self.position, self.size, self.height_slider, self.fit_mode):
+            w.blockSignals(False)
+        self.changed()
 
     def set_finished_banner(self, path):
         self.banner_image_path = path
@@ -187,6 +212,7 @@ class BannerStudioPanel(QFrame):
 
     def changed(self, *_):
         self.speed_badge.setText(f"{self.speed.value() / 100:.1f}×"); self.size_badge.setText(f"{self.size.value()}%")
+        self.height_badge.setText("Auto" if self.height_slider.value() <= 0 else f"{self.height_slider.value()}%")
         self.page._on_banner_changed()
 
     def update_window(self, start, end):

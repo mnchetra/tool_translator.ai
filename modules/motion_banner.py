@@ -9,6 +9,8 @@ import tempfile
 from PyQt6.QtCore import Qt, QRectF
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QLinearGradient, QPainterPath
 
+from modules.overlay_effects import FIT_MODES, draw_fitted_image
+
 TEMPLATES = ("Modern White", "Luxury Gold", "Neon Glow", "Glass", "3D Product", "Minimal")
 ANIMATIONS = ("Pop Up", "Slide In/Out", "3D Rotation", "Text Animation", "Light Sweep", "Floating", "Auto Switch", "Social Popup")
 POSITIONS = ("Bottom center", "Bottom left", "Bottom right", "Top center", "Top left", "Top right", "Custom (drag)")
@@ -45,6 +47,8 @@ class MotionBannerConfig:
     y_ratio: float | None = None
     canvas_ratio: float = 0.
     banner_image_path: str = ""
+    height_pct: int = 0
+    fit_mode: str = "Fit (keep ratio)"
 
     def validated(self):
         start = max(0., float(self.start))
@@ -55,6 +59,8 @@ class MotionBannerConfig:
                        position=self.position if self.position in POSITIONS else POSITIONS[0],
                        image_paths=tuple(str(p) for p in self.image_paths if p),
                        width_pct=max(25, min(100, int(self.width_pct))),
+                       height_pct=max(0, min(100, int(self.height_pct))),
+                       fit_mode=self.fit_mode if self.fit_mode in FIT_MODES else FIT_MODES[0],
                        speed=max(.25, min(3., float(self.speed))), start=start,
                        end=end, repeat_seconds=max(end - start, repeat) if repeat else 0., copies=tuple(self.copies),
                        x_ratio=None if self.x_ratio is None else max(0., min(1., float(self.x_ratio))),
@@ -82,20 +88,28 @@ def banner_instances(cfg):
     return (replace(cfg, copies=()), *(replace(MotionBannerConfig.from_dict(data), copies=()) for data in cfg.copies))
 
 
+def _is_full_bar(cfg):
+    return cfg.width_pct >= 100 and cfg.position in ("Top center", "Bottom center")
+
+
 def banner_geometry(cfg, width, height):
     """Same bounds in output pixels and preview pixels, including motion padding."""
     card_w = max(48, round(width * cfg.width_pct / 100))
-    card_h = max(25, round(card_w * .27))
-    if cfg.banner_image_path:
-        uploaded = load_image(cfg.banner_image_path)
-        if not uploaded.isNull():
-            card_h = max(1, round(card_w * uploaded.height() / uploaded.width()))
-    pad = max(4, round(card_w * .035))
-    if cfg.banner_image_path and card_h + pad * 2 > height * .95:
+    if cfg.height_pct > 0:
+        card_h = max(16, round(height * cfg.height_pct / 100))
+    else:
+        card_h = max(25, round(card_w * .27))
+        if cfg.banner_image_path:
+            uploaded = load_image(cfg.banner_image_path)
+            if not uploaded.isNull():
+                card_h = max(1, round(card_w * uploaded.height() / uploaded.width()))
+    full_bar = _is_full_bar(cfg)
+    pad = 0 if full_bar else max(4, round(card_w * .035))
+    if cfg.banner_image_path and cfg.height_pct <= 0 and card_h + pad * 2 > height * .95:
         scale = height * .95 / (card_h + pad * 2)
         card_w, card_h, pad = max(1, round(card_w * scale)), max(1, round(card_h * scale)), max(1, round(pad * scale))
     box_h = card_h + pad * 2
-    margin = max(4, round(min(width, height) * .025))
+    margin = 0 if full_bar else max(4, round(min(width, height) * .025))
     x = margin if "left" in cfg.position else width - card_w - margin if "right" in cfg.position else (width - card_w) / 2
     y = margin if "Top" in cfg.position else height - box_h - margin
     if cfg.position == "Custom (drag)" and cfg.x_ratio is not None and cfg.y_ratio is not None:
@@ -167,7 +181,7 @@ def render_banner_frame(config, width, height, elapsed=2.):
     leave = min(1., max(0., (duration - elapsed) / ramp))
     progress = min(1 - (1 - enter) ** 3, leave)
     p.setOpacity(progress)
-    pad = max(4, round(w * .035))
+    pad = 0 if _is_full_bar(cfg) else max(4, round(w * .035))
     card = QRectF(1, pad, w - 2, h - pad * 2)
     if cfg.animation in ("Pop Up", "Social Popup", "3D Rotation"):
         p.translate(0, (1 - progress) * card.height())
@@ -182,7 +196,7 @@ def render_banner_frame(config, width, height, elapsed=2.):
                 p.translate(w / 2, h / 2)
                 p.scale(max(.08, abs(math.cos(elapsed * cfg.speed * 1.5))), 1.)
                 p.translate(-w / 2, -h / 2)
-            p.drawImage(QRectF(0, pad, w, h - pad * 2), uploaded)
+            draw_fitted_image(p, QRectF(0, pad, w, h - pad * 2), uploaded, cfg.fit_mode)
         p.end()
         return image
     bg1, bg2, fg, accent = PALETTES[cfg.template]

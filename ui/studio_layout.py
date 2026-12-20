@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from modules.overlay_effects import PROMO_POSITIONS
+from modules.overlay_effects import FIT_MODES, PROMO_POSITIONS
 from modules.speech_to_text import MODEL_SIZES, SOURCE_LANGUAGES
 from modules.voice_catalog import available_voices
 from ui.caption_overlay import CaptionOverlay
@@ -147,7 +147,7 @@ def build_studio_ui(page):
     # ── Toolbar 0–100% Progress Gauge ───────────────────────────────────
     progress_wrap = QWidget()
     progress_wrap.setObjectName("toolbarProgressWrap")
-    progress_wrap.setFixedHeight(18)
+    progress_wrap.setFixedHeight(22)
     progress_row = QHBoxLayout(progress_wrap)
     progress_row.setContentsMargins(14, 0, 6, 0)
     progress_row.setSpacing(8)
@@ -166,9 +166,28 @@ def build_studio_ui(page):
     page.task_progress_status.setObjectName("taskProgressStatus")
     page.task_progress_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     page.task_progress_status.setMaximumWidth(280)
+    page.btn_stop_task = QPushButton("Stop", progress_wrap)
+    page.btn_stop_task.setObjectName("btnStopTask")
+    page.btn_stop_task.setIcon(timeline_icon("stop", "#ffffff"))
+    page.btn_stop_task.setIconSize(QSize(11, 11))
+    page.btn_stop_task.setFixedHeight(20)
+    page.btn_stop_task.setCursor(Qt.CursorShape.PointingHandCursor)
+    page.btn_stop_task.setToolTip("Stop the running task")
+    page.btn_stop_task.setStyleSheet(
+        "QPushButton#btnStopTask {"
+        "  background: #c93b4b; color: #ffffff; border: 1px solid #e05263;"
+        "  border-radius: 4px; padding: 0 10px; font-size: 11px; font-weight: 600;"
+        "}"
+        "QPushButton#btnStopTask:hover { background: #dc4858; }"
+        "QPushButton#btnStopTask:pressed { background: #a82e3c; }"
+        "QPushButton#btnStopTask:disabled { background: #5a2a30; color: #cccccc; border-color: #6b343b; }"
+    )
+    page.btn_stop_task.clicked.connect(page.on_stop_task)
+    page.btn_stop_task.hide()
     progress_row.addWidget(page.task_progress_bar, 1)
     progress_row.addWidget(page.task_progress_label)
     progress_row.addWidget(page.task_progress_status)
+    progress_row.addWidget(page.btn_stop_task)
     root.addWidget(progress_wrap)
 
     # Phone preview at left; subtitle editor and timeline share the center column.
@@ -405,20 +424,6 @@ def build_studio_ui(page):
     table.cellChanged.connect(page._on_cell_edited)
     table.linePreviewRequested.connect(page.on_preview_subtitle_line)
 
-    def select_checkbox(row, column):
-        if column == 9:
-            item = table.item(row, column)
-            flag = (
-                QItemSelectionModel.SelectionFlag.Select
-                if item.checkState() == Qt.CheckState.Checked
-                else QItemSelectionModel.SelectionFlag.Deselect
-            )
-            table.selectionModel().select(
-                table.model().index(row, 0), flag | QItemSelectionModel.SelectionFlag.Rows
-            )
-
-    table.cellChanged.connect(select_checkbox)
-
     def column_menu(point):
         menu = QMenu(header)
         for column in range(9):
@@ -485,12 +490,6 @@ def build_studio_ui(page):
     def update_selection():
         rows = set(selected_rows())
         page.selection_summary.setText(f"Selected: {len(rows)}")
-        table.blockSignals(True)
-        for row in range(table.rowCount()):
-            item = table.item(row, 9)
-            if item:
-                item.setCheckState(Qt.CheckState.Checked if row in rows else Qt.CheckState.Unchecked)
-        table.blockSignals(False)
 
     def subtitle_menu(point):
         index = table.indexAt(point)
@@ -834,11 +833,11 @@ def build_studio_ui(page):
     promo_layout.addLayout(pos_row)
 
     size_row = _row(8)
-    lbl = QLabel("Size")
+    lbl = QLabel("Width")
     lbl.setFixedWidth(76)
     size_row.addWidget(lbl)
     page.promo_size_slider = QSlider(Qt.Orientation.Horizontal)
-    page.promo_size_slider.setRange(8, 40)
+    page.promo_size_slider.setRange(8, 100)
     page.promo_size_slider.setValue(18)
     size_row.addWidget(page.promo_size_slider, 1)
     page.promo_size_badge = QLabel("18% width")
@@ -847,6 +846,39 @@ def build_studio_ui(page):
     page.promo_size_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
     size_row.addWidget(page.promo_size_badge)
     promo_layout.addLayout(size_row)
+
+    height_row = _row(8)
+    lbl = QLabel("Height")
+    lbl.setFixedWidth(76)
+    height_row.addWidget(lbl)
+    page.promo_height_slider = QSlider(Qt.Orientation.Horizontal)
+    page.promo_height_slider.setRange(0, 100)
+    page.promo_height_slider.setValue(0)
+    page.promo_height_slider.setToolTip("0 = Auto (keep original aspect ratio). Set 1-100% to stretch/fit/fill a specific height.")
+    height_row.addWidget(page.promo_height_slider, 1)
+    page.promo_height_badge = QLabel("Auto")
+    page.promo_height_badge.setObjectName("valueBadge")
+    page.promo_height_badge.setFixedWidth(78)
+    page.promo_height_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    height_row.addWidget(page.promo_height_badge)
+    promo_layout.addLayout(height_row)
+
+    fit_row = _row(8)
+    lbl = QLabel("Fit mode")
+    lbl.setFixedWidth(98)
+    fit_row.addWidget(lbl)
+    page.promo_fit_combo = QComboBox()
+    page.promo_fit_combo.addItems(list(FIT_MODES))
+    page.promo_fit_combo.setToolTip("How the logo fills the Width × Height box (when Height is not Auto).")
+    fit_row.addWidget(page.promo_fit_combo, 1)
+    promo_layout.addLayout(fit_row)
+
+    bar_row = _row(6)
+    page.btn_logo_fill_top = _button("Fill Top Bar", lambda: page.on_promo_fill_bar("top"), "logoFillTopBtn", 28)
+    page.btn_logo_fill_bottom = _button("Fill Bottom Bar", lambda: page.on_promo_fill_bar("bottom"), "logoFillBottomBtn", 28)
+    bar_row.addWidget(page.btn_logo_fill_top, 1)
+    bar_row.addWidget(page.btn_logo_fill_bottom, 1)
+    promo_layout.addLayout(bar_row)
 
     op_row = _row(8)
     lbl = QLabel("Opacity")

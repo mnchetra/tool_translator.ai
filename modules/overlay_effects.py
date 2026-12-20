@@ -21,7 +21,15 @@ from PyQt6.QtGui import (
 )
 
 MOTION_DIRECTIONS = ("up", "down", "left", "right")
-PROMO_POSITIONS = ("Top right", "Top left", "Bottom right", "Bottom left")
+PROMO_POSITIONS = (
+    "Top right",
+    "Top left",
+    "Bottom right",
+    "Bottom left",
+    "Top bar (full width)",
+    "Bottom bar (full width)",
+)
+FIT_MODES = ("Fit (keep ratio)", "Stretch to fill", "Fill (crop)")
 CAPTION_FONT = "Leelawadee UI"
 
 
@@ -144,10 +152,14 @@ class ProductPromoConfig:
     opacity_pct: int = 90
     start: float = 0.0
     end: float = 10.0
+    height_pct: int = 0
+    fit_mode: str = "Fit (keep ratio)"
 
     def validated(self) -> "ProductPromoConfig":
         position = self.position if self.position in PROMO_POSITIONS else "Top right"
-        width_pct = max(8, min(40, int(round(self.width_pct))))
+        width_pct = max(8, min(100, int(round(self.width_pct))))
+        height_pct = max(0, min(100, int(round(self.height_pct))))
+        fit_mode = self.fit_mode if self.fit_mode in FIT_MODES else FIT_MODES[0]
         opacity_pct = max(10, min(100, int(round(self.opacity_pct))))
         start = max(0.0, float(self.start))
         end = max(start + 0.5, float(self.end))
@@ -161,6 +173,8 @@ class ProductPromoConfig:
             opacity_pct=opacity_pct,
             start=start,
             end=end,
+            height_pct=height_pct,
+            fit_mode=fit_mode,
         )
 
     def to_dict(self) -> dict:
@@ -174,6 +188,8 @@ class ProductPromoConfig:
             "opacity_pct": cfg.opacity_pct,
             "start": cfg.start,
             "end": cfg.end,
+            "height_pct": cfg.height_pct,
+            "fit_mode": cfg.fit_mode,
         }
 
     @classmethod
@@ -189,12 +205,19 @@ class ProductPromoConfig:
             opacity_pct=int(data.get("opacity_pct", 90)),
             start=float(data.get("start", 0.0)),
             end=float(data.get("end", 10.0)),
+            height_pct=int(data.get("height_pct", 0)),
+            fit_mode=str(data.get("fit_mode", FIT_MODES[0])),
         ).validated()
 
     def corner_xy(self, frame_w: int, frame_h: int, card_w: int, card_h: int) -> tuple[int, int]:
+        pos = self.position.lower()
+        if pos == "top bar (full width)":
+            return max(0, round((frame_w - card_w) / 2.0)), 0
+        if pos == "bottom bar (full width)":
+            return max(0, round((frame_w - card_w) / 2.0)), max(0, round(frame_h - card_h))
         margin = max(2, round(min(frame_w, frame_h) * 0.025))
-        left = "left" in self.position.lower()
-        bottom = "bottom" in self.position.lower()
+        left = "left" in pos
+        bottom = "bottom" in pos
         x = margin if left else max(margin, frame_w - card_w - margin)
         y = max(margin, frame_h - card_h - margin) if bottom else margin
         return round(x), round(y)
@@ -251,8 +274,36 @@ def render_motion_text_image(config: TextMotionConfig, frame_w: int, frame_h: in
     return image
 
 
-def render_product_promo_image(config: ProductPromoConfig, frame_w: int) -> QImage:
-    """Render uploaded Logo image (transparent background, no box or text) at width_pct% of frame_w."""
+def draw_fitted_image(painter: QPainter, target: QRectF, source: QImage, fit_mode: str = "Fit (keep ratio)"):
+    """Draw source image into target rect using fit (keep ratio), stretch, or fill (crop)."""
+    if source.isNull() or target.isEmpty():
+        return
+    tw = max(1, round(target.width()))
+    th = max(1, round(target.height()))
+    if fit_mode == "Stretch to fill":
+        painter.drawImage(target, source)
+    elif fit_mode == "Fill (crop)":
+        scaled = source.scaled(
+            tw, th,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        sx = max(0, (scaled.width() - tw) // 2)
+        sy = max(0, (scaled.height() - th) // 2)
+        painter.drawImage(target, scaled, QRectF(sx, sy, tw, th))
+    else:
+        scaled = source.scaled(
+            tw, th,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        dx = target.left() + (target.width() - scaled.width()) / 2.0
+        dy = target.top() + (target.height() - scaled.height()) / 2.0
+        painter.drawImage(QRectF(dx, dy, scaled.width(), scaled.height()), scaled)
+
+
+def render_product_promo_image(config: ProductPromoConfig, frame_w: int, frame_h: int = 0) -> QImage:
+    """Render uploaded Logo image at width_pct% of frame_w and optional height_pct% of frame_h."""
     cfg = config.validated()
     if not cfg.image_path or not os.path.isfile(cfg.image_path):
         return QImage()
@@ -261,6 +312,18 @@ def render_product_promo_image(config: ProductPromoConfig, frame_w: int) -> QIma
         return QImage()
 
     logo_w = max(24, round(frame_w * cfg.width_pct / 100.0))
+    if cfg.height_pct > 0 and frame_h > 0:
+        logo_h = max(12, round(frame_h * cfg.height_pct / 100.0))
+        image = QImage(logo_w, logo_h, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setOpacity(cfg.opacity_pct / 100.0)
+        draw_fitted_image(painter, QRectF(0, 0, logo_w, logo_h), loaded, cfg.fit_mode)
+        painter.end()
+        return image
+
     scaled = loaded.scaledToWidth(logo_w, Qt.TransformationMode.SmoothTransformation)
     if scaled.isNull():
         return QImage()

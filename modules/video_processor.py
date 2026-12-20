@@ -427,7 +427,7 @@ class VideoProcessor:
                     ))
                 promo_cfg = ProductPromoConfig.from_dict(product_promo) if isinstance(product_promo, dict) else product_promo
                 if promo_cfg and promo_cfg.enabled:
-                    p_img = render_product_promo_image(promo_cfg, content_w)
+                    p_img = render_product_promo_image(promo_cfg, content_w, content_h)
                     if not p_img.isNull():
                         p_path = os.path.join(temporary, "logo_overlay.png")
                         p_img.save(p_path, "PNG")

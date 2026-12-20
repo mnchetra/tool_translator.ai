@@ -2,7 +2,7 @@
 
 import math
 
-from PyQt6.QtCore import Qt, QPointF, QSize, QRectF, QEvent
+from PyQt6.QtCore import Qt, QPointF, QSize, QRectF, QEvent, QTimer
 from PyQt6.QtGui import QPalette, QTextLayout, QTextOption, QColor, QPen
 from PyQt6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QStyle, QApplication, QLineEdit, QComboBox
 
@@ -21,6 +21,11 @@ class SubtitleCellDelegate(QStyledItemDelegate):
                 table.linePreviewRequested.emit(index.row())
             else:
                 table.edit(index)
+            return True
+        if (table.property("stackedSubtitles") and index.column() == 4
+                and event.type() == QEvent.Type.MouseButtonRelease
+                and event.button() == Qt.MouseButton.LeftButton):
+            table.edit(index)
             return True
         return super().editorEvent(event, model, option, index)
 
@@ -43,6 +48,7 @@ class SubtitleCellDelegate(QStyledItemDelegate):
             for label in available_voices():
                 editor.addItem(label, label)
             editor.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            QTimer.singleShot(0, editor.showPopup)
             return editor
         return super().createEditor(parent, option, index)
 
@@ -123,17 +129,19 @@ class SubtitleCellDelegate(QStyledItemDelegate):
             opt.font.setPixelSize(11)
         if index.column() == 8:
             status = index.data() or "Pending"
-            ready = status in {"Generated", "Synchronized", "Ready"} or status.startswith("Original audio")
+            keep_orig = status.startswith("Original audio")
+            ready = status in {"Generated", "Synchronized", "Ready"}
             rect = QRectF(opt.rect).adjusted(8, 0, -7, 0)
             rect.setTop(opt.rect.center().y() - 12)
             rect.setHeight(25)
             painter.setRenderHint(painter.RenderHint.Antialiasing)
-            color = QColor("#00dfb2" if ready else "#e1ba67")
+            color = QColor("#7fc7ff" if keep_orig else "#00dfb2" if ready else "#e1ba67")
             painter.setPen(color)
             font = opt.font
             font.setPixelSize(12 if stacked else 15)
             painter.setFont(font)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "✓  Ready" if ready else "◷  Pending")
+            badge = "⊘  Original" if keep_orig else "✓  Ready" if ready else "◷  Pending"
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
             painter.restore()
             return
         if index.column() == 4:
